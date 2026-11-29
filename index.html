@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Сканер накладных</title>
+<!-- ALATAU: мини-приложение Telegram-бота. Камера читает штрихкод накладной Kaspi/WB (или номер вводится руками),
+     сканы копятся списком и уходят боту одним пакетом: {"op": "<операция>", "codes": [...]}.
+     Бот (1С) проводит каждый скан как «Склад с телефона» и отвечает итогом в чат. Страница ничего не хранит на сервере. -->
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<style>
+  :root {
+    --bg: var(--tg-theme-bg-color, #ffffff);
+    --text: var(--tg-theme-text-color, #1b1b1b);
+    --hint: var(--tg-theme-hint-color, #7a7a7a);
+    --accent: var(--tg-theme-button-color, #2a7de1);
+    --accent-text: var(--tg-theme-button-text-color, #ffffff);
+    --card: var(--tg-theme-secondary-bg-color, #f2f3f5);
+    --ok: #1e9e50;
+    --bad: #d33a2c;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 12px 16px 90px; background: var(--bg); color: var(--text);
+         font: 16px/1.35 -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
+  h1 { font-size: 18px; margin: 0 0 10px; }
+  label { display: block; font-size: 13px; color: var(--hint); margin: 10px 0 4px; }
+  select, input, button { font: inherit; }
+  select, input { width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid var(--card);
+                  background: var(--card); color: var(--text); }
+  #reader { width: 100%; margin-top: 12px; border-radius: 12px; overflow: hidden; background: #000; min-height: 60px; }
+  #reader video { border-radius: 12px; }
+  .row { display: flex; gap: 8px; margin-top: 10px; }
+  .row input { flex: 1; }
+  .btn { padding: 11px 14px; border: 0; border-radius: 10px; background: var(--accent); color: var(--accent-text); }
+  .btn.light { background: var(--card); color: var(--text); }
+  #status { margin-top: 8px; min-height: 22px; font-size: 14px; color: var(--hint); }
+  #status.ok { color: var(--ok); } #status.bad { color: var(--bad); }
+  ul { list-style: none; padding: 0; margin: 10px 0 0; }
+  li { display: flex; justify-content: space-between; align-items: center; padding: 9px 12px; margin-bottom: 6px;
+       background: var(--card); border-radius: 10px; font-variant-numeric: tabular-nums; }
+  li button { border: 0; background: none; color: var(--bad); font-size: 20px; padding: 0 4px; }
+  .count { font-weight: 600; margin-top: 14px; }
+  #fallbackSend { width: 100%; margin-top: 14px; display: none; }
+</style>
+</head>
+<body>
+<h1>📷 Сканер накладных</h1>
+
+<label for="op">Что делаю</label>
+<select id="op">
+  <option value="НаУпаковку">📥 Упаковщик: принял на упаковку</option>
+  <option value="Упакован">📦 Упаковщик: упакован</option>
+  <option value="ВМашину">🚚 Курьер: погрузил в машину</option>
+  <option value="СданНаСклад">🏬 Курьер: сдал на склад площадки</option>
+  <option value="ВозвратЗабран">↩ Курьер: забрал возврат</option>
+  <option value="ВозвратНаСклад">↩ Курьер: привёз возврат на склад</option>
+  <option value="ВозвратОприходовать">✅ Склад: возврат проверен, оприходовать</option>
+  <option value="ВозвратБрак">⚠ Склад: возврат - брак</option>
+</select>
+
+<div id="reader"></div>
+<div class="row">
+  <button class="btn light" id="camBtn" type="button">Включить камеру</button>
+</div>
+<div id="status">Наведите камеру на верхний штрихкод накладной.</div>
+
+<label for="manual">Не читается - введите номер заказа</label>
+<div class="row">
+  <input id="manual" inputmode="numeric" autocomplete="off" placeholder="Например, 1166472987">
+  <button class="btn" id="addBtn" type="button">Добавить</button>
+</div>
+
+<div class="count" id="count">Сканов: 0</div>
+<ul id="list"></ul>
+<button class="btn" id="fallbackSend" type="button">Отправить</button>
+
+<script>
+(function () {
+  var tg = window.Telegram && window.Telegram.WebApp;
+  var codes = [];
+  var lastCode = "", lastTime = 0;
+  var scanner = null, running = false;
+  var MAX = 200;
+  var el = function (id) { return document.getElementById(id); };
+
+  function store(key, value) { try { localStorage.setItem(key, value); } catch (e) {} }
+  function load(key) { try { return localStorage.getItem(key); } catch (e) { return null; } }
+
+  var savedOp = load("alatau.op");
+  if (savedOp) { el("op").value = savedOp; }
+  el("op").addEventListener("change", function () { store("alatau.op", el("op").value); });
+
+  function setStatus(text, kind) { var s = el("status"); s.textContent = text; s.className = kind || ""; }
+
+  // Штрихкод накладной Kaspi: «1166472987-1» (номер заказа-место). Пробелы убираем, остальное разберёт 1С.
+  function normalize(code) { return String(code || "").replace(/\s+/g, "").trim(); }
+
+  function add(raw, fromCamera) {
+    var code = normalize(raw);
+    if (!code) { return; }
+    var now = Date.now();
+    if (fromCamera && code === lastCode && now - lastTime < 2500) { return; } // тот же код ещё в кадре
+    lastCode = code; lastTime = now;
+    if (codes.indexOf(code) >= 0) { setStatus("Уже в списке: " + code, "bad"); buzz("warning"); return; }
+    if (codes.length >= MAX) { setStatus("Больше " + MAX + " за раз нельзя - отправьте этот список.", "bad"); return; }
+    codes.unshift(code);
+    setStatus("✔ " + code, "ok");
+    buzz("success");
+    render();
+  }
+
+  function buzz(type) {
+    try { if (tg && tg.HapticFeedback) { tg.HapticFeedback.notificationOccurred(type); return; } } catch (e) {}
+    try { if (navigator.vibrate) { navigator.vibrate(type === "success" ? 60 : [40, 60, 40]); } } catch (e) {}
+  }
+
+  function render() {
+    var list = el("list"); list.innerHTML = "";
+    codes.forEach(function (code, i) {
+      var li = document.createElement("li");
+      var span = document.createElement("span"); span.textContent = code;
+      var del = document.createElement("button"); del.type = "button"; del.textContent = "×"; del.setAttribute("aria-label", "Убрать");
+      del.addEventListener("click", function () { codes.splice(i, 1); render(); });
+      li.appendChild(span); li.appendChild(del); list.appendChild(li);
+    });
+    el("count").textContent = "Сканов: " + codes.length;
+    var label = "Отправить " + codes.length;
+    if (tg && tg.MainButton && tg.initData !== undefined && tg.platform !== "unknown") {
+      if (codes.length) { tg.MainButton.setText(label); tg.MainButton.show(); } else { tg.MainButton.hide(); }
+    } else {
+      el("fallbackSend").style.display = codes.length ? "block" : "none";
+      el("fallbackSend").textContent = label;
+    }
+  }
+
+  function send() {
+    if (!codes.length) { return; }
+    var payload = JSON.stringify({ op: el("op").value, codes: codes.slice().reverse() });
+    if (!tg || !tg.sendData) { setStatus("Откройте сканер кнопкой в Telegram-боте.", "bad"); return; }
+    stopCamera();
+    tg.sendData(payload); // Telegram закрывает окно, бот ответит итогом в чат
+  }
+
+  function startCamera() {
+    if (!window.Html5Qrcode) { setStatus("Не загрузилась библиотека камеры. Проверьте интернет и откройте заново.", "bad"); return; }
+    var F = Html5QrcodeSupportedFormats;
+    scanner = scanner || new Html5Qrcode("reader", {
+      formatsToSupport: [F.CODE_128, F.QR_CODE, F.EAN_13, F.CODE_39, F.ITF, F.DATA_MATRIX],
+      experimentalFeatures: { useBarCodeDetectorIfSupported: true },
+      verbose: false
+    });
+    scanner.start({ facingMode: "environment" },
+      { fps: 12, qrbox: function (w, h) { var bw = Math.floor(w * 0.9); return { width: bw, height: Math.floor(Math.min(h, bw) * 0.45) }; } },
+      function (text) { add(text, true); },
+      function () {})
+      .then(function () { running = true; el("camBtn").textContent = "Выключить камеру"; store("alatau.cam", "1"); })
+      .catch(function () {
+        setStatus("Нет доступа к камере. Разрешите камеру для Telegram в настройках телефона или вводите номер руками.", "bad");
+      });
+  }
+
+  function stopCamera() {
+    if (scanner && running) { scanner.stop().catch(function () {}); }
+    running = false; el("camBtn").textContent = "Включить камеру";
+  }
+
+  el("camBtn").addEventListener("click", function () { if (running) { stopCamera(); store("alatau.cam", "0"); } else { startCamera(); } });
+  el("addBtn").addEventListener("click", function () { add(el("manual").value, false); el("manual").value = ""; el("manual").focus(); });
+  el("manual").addEventListener("keydown", function (e) { if (e.key === "Enter") { el("addBtn").click(); } });
+  el("fallbackSend").addEventListener("click", send);
+
+  if (tg) {
+    tg.ready(); tg.expand();
+    if (tg.MainButton) { tg.MainButton.onClick(send); }
+    if (tg.enableClosingConfirmation) { tg.enableClosingConfirmation(); } // не потерять список случайным свайпом
+  }
+  render();
+  if (load("alatau.cam") !== "0") { startCamera(); }
+})();
+</script>
+</body>
+</html>
