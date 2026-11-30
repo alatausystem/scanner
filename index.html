@@ -48,6 +48,8 @@
                 color: var(--text); font: inherit; font-size: 15px; text-align: left; line-height: 1.25; }
   #ops button.active { border-color: var(--accent); background: var(--accent); color: var(--accent-text); font-weight: 600; }
   #ops.single { grid-template-columns: 1fr; }
+  #ops button.wide { grid-column: 1 / -1; text-align: center; }
+  #opHint { margin-top: 6px; font-size: 13px; color: var(--hint); min-height: 18px; }
 </style>
 </head>
 <body>
@@ -55,7 +57,9 @@
 
 <label>Что делаю</label>
 <div id="ops"></div>
+<div id="opHint"></div>
 <select id="op">
+  <option value="Авто">🔄 Авто: следующий шаг</option>
   <option value="НаУпаковку">📥 Упаковщик: принял на упаковку</option>
   <option value="Упакован">📦 Упаковщик: упакован</option>
   <option value="ВМашину">🚚 Курьер: погрузил в машину</option>
@@ -101,16 +105,20 @@
     if (allowed.length && allowed.indexOf(o.value) < 0) { select.removeChild(o); }
   });
   var savedOp = load("alatau.op");
+  if (!savedOp && Array.prototype.some.call(select.options, function (o) { return o.value === "Авто"; })) { select.value = "Авто"; }
   if (savedOp && Array.prototype.some.call(select.options, function (o) { return o.value === savedOp; })) { select.value = savedOp; }
   function drawOps() {
     var box = el("ops"); box.innerHTML = "";
     box.className = select.options.length === 1 ? "single" : "";
     Array.prototype.forEach.call(select.options, function (o) {
       var b = document.createElement("button"); b.type = "button"; b.textContent = o.textContent;
-      if (o.value === select.value) { b.className = "active"; }
+      b.className = (o.value === "Авто" ? "wide" : "") + (o.value === select.value ? " active" : "");
       b.addEventListener("click", function () { select.value = o.value; store("alatau.op", o.value); drawOps(); buzz("success"); });
       box.appendChild(b);
     });
+    el("opHint").textContent = select.value === "Авто"
+      ? "Сканируйте все коробки подряд: 1С по статусу каждого заказа сама поставит ваш следующий шаг. Что сделано - бот напишет по каждой коробке."
+      : "Каждой отсканированной коробке будет поставлена эта операция.";
   }
   drawOps();
 
