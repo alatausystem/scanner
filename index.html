@@ -42,12 +42,19 @@
   li button { border: 0; background: none; color: var(--bad); font-size: 20px; padding: 0 4px; }
   .count { font-weight: 600; margin-top: 14px; }
   #fallbackSend { width: 100%; margin-top: 14px; display: none; }
+  #op { display: none; }
+  #ops { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  #ops button { padding: 12px 10px; border-radius: 12px; border: 2px solid var(--card); background: var(--card);
+                color: var(--text); font: inherit; font-size: 15px; text-align: left; line-height: 1.25; }
+  #ops button.active { border-color: var(--accent); background: var(--accent); color: var(--accent-text); font-weight: 600; }
+  #ops.single { grid-template-columns: 1fr; }
 </style>
 </head>
 <body>
 <h1>📷 Сканер накладных</h1>
 
-<label for="op">Что делаю</label>
+<label>Что делаю</label>
+<div id="ops"></div>
 <select id="op">
   <option value="НаУпаковку">📥 Упаковщик: принял на упаковку</option>
   <option value="Упакован">📦 Упаковщик: упакован</option>
@@ -87,9 +94,25 @@
   function store(key, value) { try { localStorage.setItem(key, value); } catch (e) {} }
   function load(key) { try { return localStorage.getItem(key); } catch (e) { return null; } }
 
+  // Только операции должности сотрудника: бот передаёт их в адресе (?ops=...). Без параметра - все.
+  var allowed = (new URLSearchParams(location.search).get("ops") || "").split(",").filter(Boolean);
+  var select = el("op");
+  Array.prototype.slice.call(select.options).forEach(function (o) {
+    if (allowed.length && allowed.indexOf(o.value) < 0) { select.removeChild(o); }
+  });
   var savedOp = load("alatau.op");
-  if (savedOp) { el("op").value = savedOp; }
-  el("op").addEventListener("change", function () { store("alatau.op", el("op").value); });
+  if (savedOp && Array.prototype.some.call(select.options, function (o) { return o.value === savedOp; })) { select.value = savedOp; }
+  function drawOps() {
+    var box = el("ops"); box.innerHTML = "";
+    box.className = select.options.length === 1 ? "single" : "";
+    Array.prototype.forEach.call(select.options, function (o) {
+      var b = document.createElement("button"); b.type = "button"; b.textContent = o.textContent;
+      if (o.value === select.value) { b.className = "active"; }
+      b.addEventListener("click", function () { select.value = o.value; store("alatau.op", o.value); drawOps(); buzz("success"); });
+      box.appendChild(b);
+    });
+  }
+  drawOps();
 
   function setStatus(text, kind) { var s = el("status"); s.textContent = text; s.className = kind || ""; }
 
