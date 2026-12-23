@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta name="format-detection" content="telephone=no">
+<title>Звонок покупателю</title>
+<!-- ALATAU: Telegram не умеет звонить по номеру с добавочным, поэтому номер в сообщении бота открывает эту страницу,
+     а она - набор номера. Номер передаётся после «#»: call.html#+77050000000,1234567890. Эта часть адреса на сервер
+     не уходит, страница ничего не хранит и ничего не загружает со стороны. Запятая - пауза перед добавочным. -->
+<style>
+  body { margin: 0; padding: 32px 20px; background: #fff; color: #1b1b1b; text-align: center;
+         font: 17px/1.4 -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
+  #number { font-size: 26px; font-weight: 600; }
+  #ext { margin-top: 4px; color: #6b6b6b; }
+  #call { display: block; max-width: 420px; margin: 28px auto 0; padding: 18px; border-radius: 14px;
+          background: #1e9e50; color: #fff; font-size: 20px; font-weight: 600; text-decoration: none; }
+  #call[hidden] { display: none; }
+  #hint { margin-top: 16px; font-size: 14px; color: #6b6b6b; }
+  @media (prefers-color-scheme: dark) { body { background: #17212b; color: #f2f2f2; } #ext, #hint { color: #a0a8b0; } }
+</style>
+</head>
+<body>
+<div id="number"></div>
+<div id="ext"></div>
+<a id="call" hidden>📞 Позвонить</a>
+<div id="hint"></div>
+<script>
+(function () {
+  var el = function (id) { return document.getElementById(id); };
+  var raw = "";
+  try { raw = decodeURIComponent(location.hash.slice(1)); } catch (e) { raw = ""; }
+  var parts = raw.split(",");
+  var number = parts[0].replace(/\D/g, "");
+  var ext = (parts[1] || "").replace(/\D/g, "");
+  if (number.length < 10 || number.length > 15) {
+    el("hint").textContent = "Номер не передан. Откройте эту страницу нажатием на номер в боте.";
+    return;
+  }
+  el("number").textContent = "+" + number.replace(/^(\d)(\d{3})(\d{3})(\d{2})(\d{2})$/, "$1 ($2) $3-$4-$5");
+  el("ext").textContent = ext ? "добавочный " + ext : "";
+  el("hint").textContent = ext ? "Добавочный телефон наберёт сам после соединения." : "";
+  var tel = "tel:+" + number + (ext ? "," + ext : "");
+  el("call").href = tel;
+  el("call").hidden = false;
+  // Сразу открыть набор; если телефон не разрешил без нажатия - остаётся кнопка
+  location.href = tel;
+})();
+</script>
+</body>
+</html>
